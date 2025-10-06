@@ -1,0 +1,88 @@
+name: 'Upload GitHub Workflow Logs to GCP'
+description: 'Download GitHub workflow logs and upload them to a GCP bucket'
+
+inputs:
+  gcp-workload-identity-provider:
+    description: 'GCP Workload Identity Provider'
+    required: true
+  gcp-service-account:
+    description: 'GCP Service Account email'
+    required: true
+  gcp-bucket-uri:
+    description: 'GCP bucket URI for storing logs (gs://bucket-name/path/)'
+    required: true
+  github-app-id:
+    description: 'GitHub App ID for authentication'
+    required: true
+  github-app-private-key:
+    description: 'GitHub App private key for authentication'
+    required: true
+  workflow-run-id:
+    description: 'Workflow run ID to download logs from'
+    required: false
+    default: ${{ github.run_id }}
+  workflow-name:
+    description: 'Workflow name for log file naming'
+    required: false
+    default: ${{ github.workflow }}
+  compress:
+    description: 'Compress logs with gzip before upload'
+    required: false
+    default: 'true'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Create GitHub App Token
+      uses: actions/create-github-app-token@67018539274d69449ef7c02e8e71183d1719ab42 # v2.1.4
+      id: app-token
+      with:
+        app-id: ${{ inputs.github-app-id }}
+        private-key: ${{ inputs.github-app-private-key }}
+
+    - name: Authenticate to Google Cloud
+      uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+      with:
+        workload_identity_provider: ${{ inputs.gcp-workload-identity-provider }}
+        service_account: ${{ inputs.gcp-service-account }}
+
+    - name: Download and compress workflow logs
+      shell: bash
+      env:
+        GH_TOKEN: ${{ steps.app-token.outputs.token }}
+      run: |
+        RUN_ID="${{ inputs.workflow-run-id }}"
+        WORKFLOW_NAME="${{ inputs.workflow-name }}"
+        REPO="${{ github.repository }}"
+        COMPRESS="${{ inputs.compress }}"
+
+        echo "Downloading logs for run ID: $RUN_ID"
+
+        # Download logs using gh CLI
+        gh run view $RUN_ID --repo $REPO --log > workflow-logs.txt
+
+        # Create a unique filename with timestamp
+        TIMESTAMP=$(date +%Y%m%d-%H%M%S)
+
+        if [ "$COMPRESS" = "true" ]; then
+          LOG_FILE="workflow-logs-${RUN_ID}-${TIMESTAMP}.txt.gz"
+          # Compress the logs
+          gzip -c workflow-logs.txt > "$LOG_FILE"
+        else
+          LOG_FILE="workflow-logs-${RUN_ID}-${TIMESTAMP}.txt"
+          mv workflow-logs.txt "$LOG_FILE"
+        fi
+
+        echo "log-file=$LOG_FILE" >> $GITHUB_OUTPUT
+      id: download-logs
+
+    - name: Upload logs to GCS
+      uses: google-github-actions/upload-cloud-storage@6397bd7208e18d13ba2619ee21b9873edc94427a # v3.0.0
+      with:
+        path: ${{ steps.download-logs.outputs.log-file }}
+        destination: ${{ inputs.gcp-bucket-uri }}
+        process_gcloudignore: false
+
+branding:
+  icon: 'folder'
+  color: 'blue'
